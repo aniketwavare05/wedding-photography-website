@@ -584,12 +584,18 @@ async function ensureSeeded({ force = false } = {}) {
   const existingAdmin = await Admin.findOne({ email: adminEmail });
   if (!existingAdmin) {
     const passwordHash = await bcrypt.hash(adminPass, 12);
-    await Admin.create({
-      name: 'Amol (Studio Admin)',
-      email: adminEmail,
-      passwordHash,
-      role: 'superadmin'
-    });
+    await Admin.findOneAndUpdate(
+      { email: adminEmail },
+      {
+        $setOnInsert: {
+          name: 'Amol (Studio Admin)',
+          email: adminEmail,
+          passwordHash,
+          role: 'superadmin'
+        }
+      },
+      { upsert: true }
+    );
   }
 
   if (force || (await WebsiteSettings.countDocuments()) === 0) {

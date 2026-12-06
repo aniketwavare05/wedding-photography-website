@@ -1,12 +1,13 @@
 require('dotenv').config();
 const express = require('express');
-const path = require('path');
 const cors = require('cors');
 const helmet = require('helmet');
 const cookieParser = require('cookie-parser');
 const rateLimit = require('express-rate-limit');
+const mongoose = require('mongoose');
 
 const connectDB = require('./config/db');
+const { getUploadsDir } = require('./config/cloudinary');
 const { ensureSeeded } = require('./seed/seedData');
 
 const authRoutes = require('./routes/authRoutes');
@@ -19,6 +20,9 @@ const adminRoutes = require('./routes/adminRoutes');
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
 
+// Required behind Vercel / reverse proxies so express-rate-limit reads X-Forwarded-For safely
+app.set('trust proxy', 1);
+
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: 'cross-origin' }
@@ -27,10 +31,23 @@ app.use(
 
 app.use(
   cors({
-    origin:
-      process.env.NODE_ENV === 'production'
-        ? process.env.CLIENT_URL || 'http://localhost:5173'
-        : true,
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true);
+      if (process.env.NODE_ENV !== 'production') return callback(null, true);
+
+      const allowedOrigins = [
+        process.env.CLIENT_URL,
+        process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null,
+        process.env.VERCEL_PROJECT_PRODUCTION_URL
+          ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+          : null
+      ].filter(Boolean);
+
+      if (allowedOrigins.includes(origin) || /\.vercel\.app$/i.test(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, true);
+    },
     credentials: true
   })
 );
@@ -47,12 +64,55 @@ const apiLimiter = rateLimit({
 });
 app.use('/api', apiLimiter);
 
-// Serve local uploaded media when Cloudinary is not configured
-app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
+// Serve local uploaded media when running outside read-only serverless
+app.use('/uploads', express.static(getUploadsDir()));
 
-// Health check
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', brand: 'WIDELENSBY AMOL', timestamp: new Date().toISOString() });
+// Cached one-time seed promise per warm serverless instance
+let seedPromise = null;
+async function initializeAppServices() {
+  await connectDB();
+  if (!seedPromise) {
+    seedPromise = ensureSeeded().catch((err) => {
+      seedPromise = null;
+      throw err;
+    });
+  }
+  await seedPromise;
+}
+
+// Health check (does not crash if DB is unconfigured, reports connection status clearly)
+app.get('/api/health', async (req, res) => {
+  let dbState = mongoose.connection.readyState === 1 ? 'connected' : 'disconnected';
+  let dbError = null;
+  if (dbState !== 'connected') {
+    try {
+      await connectDB();
+      dbState = mongoose.connection.readyState === 1 ? 'connected' : 'disconnected';
+    } catch (err) {
+      dbError = err.message;
+    }
+  }
+  res.json({
+    status: 'ok',
+    brand: 'WIDELENSBY AMOL',
+    database: dbState,
+    ...(dbError ? { dbError } : {}),
+    timestamp: new Date().toISOString()
+  });
+});
+
+// Ensure MongoDB is connected and seeded before serving API routes
+app.use('/api', async (req, res, next) => {
+  try {
+    await initializeAppServices();
+    next();
+  } catch (err) {
+    console.error('Database initialization error:', err.message);
+    res.status(503).json({
+      message: 'Database connection unavailable. Please verify MONGODB_URI and network access.',
+      details: process.env.NODE_ENV === 'production' ? undefined : err.message
+    });
+  }
 });
 
 // Routes
@@ -75,17 +135,18 @@ app.use((err, req, res, next) => {
   });
 });
 
-async function startServer() {
-  try {
-    await connectDB();
-    await ensureSeeded();
-    app.listen(PORT, () => {
-      console.log(`WIDELENSBY AMOL API running on http://localhost:${PORT}`);
+// Only bind a TCP port when executed directly (local dev / traditional Node host), never inside Vercel serverless
+if (require.main === module && !process.env.VERCEL) {
+  initializeAppServices()
+    .then(() => {
+      app.listen(PORT, () => {
+        console.log(`WIDELENSBY AMOL API running on http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start server:', err);
+      process.exit(1);
     });
-  } catch (err) {
-    console.error('Failed to start server:', err);
-    process.exit(1);
-  }
 }
 
-startServer();
+module.exports = app;

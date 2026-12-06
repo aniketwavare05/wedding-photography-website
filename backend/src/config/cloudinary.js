@@ -1,5 +1,6 @@
 const { v2: cloudinary } = require('cloudinary');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
@@ -17,14 +18,24 @@ if (hasCloudinaryConfig) {
   });
 }
 
-const uploadsDir = path.join(__dirname, '..', '..', 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
+function getUploadsDir() {
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+    return path.join(os.tmpdir(), 'widelensby_amol_uploads');
+  }
+  return path.join(__dirname, '..', '..', 'uploads');
+}
+
+function ensureUploadsDir() {
+  const dir = getUploadsDir();
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
 }
 
 /**
  * Uploads an image or video buffer to Cloudinary when configured,
- * or persists it safely to backend/uploads during local development.
+ * or persists it safely to local /uploads (or /tmp on serverless) during development.
  */
 async function uploadMediaBuffer(file, folder = 'widelensby_amol') {
   const isVideo = file.mimetype.startsWith('video/');
@@ -52,6 +63,13 @@ async function uploadMediaBuffer(file, folder = 'widelensby_amol') {
     });
   }
 
+  if (process.env.VERCEL) {
+    throw new Error(
+      'Cloudinary credentials (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET) are required for persistent uploads on Vercel.'
+    );
+  }
+
+  const uploadsDir = ensureUploadsDir();
   const ext = path.extname(file.originalname || '').toLowerCase() || (isVideo ? '.mp4' : '.jpg');
   const safeName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
   const targetPath = path.join(uploadsDir, safeName);
@@ -69,7 +87,7 @@ async function deleteMediaAsset(publicId, mediaType = 'photo') {
   if (!publicId) return;
   if (publicId.startsWith('local:')) {
     const filename = publicId.replace('local:', '');
-    const filePath = path.join(uploadsDir, path.basename(filename));
+    const filePath = path.join(getUploadsDir(), path.basename(filename));
     if (fs.existsSync(filePath)) {
       await fs.promises.unlink(filePath).catch(() => {});
     }
@@ -85,6 +103,7 @@ async function deleteMediaAsset(publicId, mediaType = 'photo') {
 
 module.exports = {
   hasCloudinaryConfig,
+  getUploadsDir,
   uploadMediaBuffer,
   deleteMediaAsset
 };
