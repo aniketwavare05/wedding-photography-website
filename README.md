@@ -89,8 +89,6 @@ npm run dev
 - **Admin Dashboard:** http://localhost:5173/admin/login
 
 ### Default Admin Credentials (Change after first login)
-- **Email:** `admin@widelensbyamol.com`
-- **Password:** `Amol@2026!`
 *(Configured via `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `backend/.env`)*
 
 ---
